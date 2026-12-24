@@ -220,6 +220,71 @@
             color: #e68a2e;
         }
 
+        .headtohead-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 12px;
+            flex-wrap: wrap;
+        }
+
+        .headtohead-filter {
+            flex: 1;
+            min-width: 200px;
+            max-width: 360px;
+            padding: 10px 12px;
+            border: 1px solid #d8e2ee;
+            border-radius: 10px;
+            font-size: 0.9rem;
+            color: #2c3e50;
+            background: white;
+        }
+
+        .headtohead-filter:focus {
+            outline: none;
+            border-color: #1f6392;
+            box-shadow: 0 0 0 3px rgba(31, 99, 146, 0.12);
+        }
+
+        .headtohead-count {
+            font-size: 0.85rem;
+            color: #6c86a3;
+        }
+
+        .headtohead-sort-btn {
+            background: none;
+            border: none;
+            padding: 0;
+            font: inherit;
+            font-weight: 600;
+            color: #2c3e50;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            white-space: nowrap;
+        }
+
+        .headtohead-sort-btn:hover {
+            color: #1f6392;
+        }
+
+        .headtohead-sort-btn .sort-indicator {
+            font-size: 0.7rem;
+            color: #6c86a3;
+        }
+
+        .headtohead-details-inner {
+            padding: 12px 0;
+        }
+
+        .headtohead-empty {
+            text-align: center;
+            padding: 40px 20px;
+            color: #6c86a3;
+        }
+
         .footer-note {
             margin-top: 30px;
             text-align: center;
@@ -974,16 +1039,311 @@
         });
     }
 
-    // Head-to-head placeholder (can be expanded later)
-    function buildHeadToHeadPlaceholder() {
+    // Head-to-head state
+    let headToHeadOpponents = [];
+    let headToHeadById = new Map();
+    let headToHeadLoaded = false;
+    let headToHeadLoading = false;
+    let headToHeadSort = { key: 'games_played', asc: false };
+    let headToHeadFilter = '';
+    let headToHeadExpanded = new Set();
+
+    function buildHeadToHeadTab() {
         return `
-            <div class="stats-grid" style="text-align: center; padding: 40px;">
-                <i class="fas fa-chart-line" style="font-size: 48px; color: #90b4d9; margin-bottom: 16px; display: block;"></i>
-                <h3>Head-to-Head Statistics</h3>
-                <p>Head-to-head data will be available in a future update.<br>
-                Click on any tournament above to see game-by-game results.</p>
+            <div class="headtohead-toolbar">
+                <input id="headToHeadFilter" class="headtohead-filter" type="search"
+                       placeholder="Filter by opponent name…" autocomplete="off">
+                <span id="headToHeadCount" class="headtohead-count"></span>
+            </div>
+            <div id="headToHeadContent">
+                <div class="headtohead-empty">
+                    <i class="fas fa-spinner fa-pulse fa-2x"></i>
+                    <p>Loading head-to-head data...</p>
+                </div>
             </div>
         `;
+    }
+
+    function h2hValue(value) {
+        if (value === null || value === undefined || value === '') return '—';
+        return escapeHtml(String(value));
+    }
+
+    function formatH2hDecimal(value) {
+        const n = Number(value);
+        if (value === null || value === undefined || !Number.isFinite(n)) return '—';
+        return n.toFixed(2);
+    }
+
+    function formatH2hPercent(value) {
+        const n = Number(value);
+        if (value === null || value === undefined || !Number.isFinite(n)) return '—';
+        return `${n.toFixed(1)}%`;
+    }
+
+    function headToHeadResultClass(result) {
+        if (result === 'W') return 'badge-win';
+        if (result === 'L') return 'badge-loss';
+        if (result === 'D') return 'badge-draw';
+        return '';
+    }
+
+    function renderHeadToHeadGameTable(opponent) {
+        const games = Array.isArray(opponent.games) ? opponent.games : [];
+        if (!games.length) {
+            return '<div class="headtohead-empty">No games found for this opponent.</div>';
+        }
+
+        return `
+            <div class="headtohead-details-inner">
+                <table class="rounds-table" style="width:100%; margin-top:0;">
+                    <thead>
+                        <tr>
+                            <th>Round</th>
+                            <th>Tournament</th>
+                            <th>Opponent Rating</th>
+                            <th>Result</th>
+                            <th>Score</th>
+                            <th>Opp Score</th>
+                            <th>Player Rating</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${games.map(g => `
+                            <tr>
+                                <td>${h2hValue(g.round)}</td>
+                                <td>
+                                    <a href="tournament.html?id=${encodeURIComponent(g.tourneyid)}"
+                                       style="color: #1f6392; text-decoration: none;">${escapeHtml(g.name || '—')}</a>
+                                    ${g.date ? `<div style="font-size: 0.78rem; color: #6c86a3; margin-top: 2px;">${escapeHtml(g.date)}</div>` : ''}
+                                </td>
+                                <td>${h2hValue(g.opponent_rating)}</td>
+                                <td class="${headToHeadResultClass(g.result)}"><strong>${h2hValue(g.result)}</strong></td>
+                                <td>${h2hValue(g.score_for)}</td>
+                                <td>${h2hValue(g.score_against)}</td>
+                                <td>${h2hValue(g.player_rating_at_time)}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            </div>
+        `;
+    }
+
+    function getSortedHeadToHeadOpponents() {
+        const filter = headToHeadFilter.trim().toLowerCase();
+        const rows = headToHeadOpponents.filter(o =>
+            !filter || String(o.opponent_name || '').toLowerCase().includes(filter)
+        );
+        const key = headToHeadSort.key;
+        const direction = headToHeadSort.asc ? 1 : -1;
+
+        rows.sort((a, b) => {
+            if (key === 'opponent_name') {
+                const cmp = String(a.opponent_name || '').localeCompare(String(b.opponent_name || ''));
+                if (cmp !== 0) return cmp * direction;
+            } else {
+                const av = Number(a[key] ?? 0);
+                const bv = Number(b[key] ?? 0);
+                if (av !== bv) return (av - bv) * direction;
+            }
+            return String(a.opponent_name || '').localeCompare(String(b.opponent_name || ''));
+        });
+        return rows;
+    }
+
+    function renderHeadToHead() {
+        const content = document.getElementById('headToHeadContent');
+        const countEl = document.getElementById('headToHeadCount');
+        if (!content) return;
+
+        if (!headToHeadLoaded) return;
+
+        if (!headToHeadOpponents.length) {
+            if (countEl) countEl.textContent = '0 opponents';
+            content.innerHTML = `
+                <div class="headtohead-empty">
+                    <i class="fas fa-users" style="font-size: 36px; color: #90b4d9; display: block; margin-bottom: 12px;"></i>
+                    <p>No head-to-head games found.</p>
+                </div>
+            `;
+            return;
+        }
+
+        const rows = getSortedHeadToHeadOpponents();
+        if (countEl) {
+            countEl.textContent = headToHeadFilter.trim()
+                ? `Showing ${rows.length} of ${headToHeadOpponents.length} opponents`
+                : `${headToHeadOpponents.length} opponent${headToHeadOpponents.length === 1 ? '' : 's'}`;
+        }
+
+        if (!rows.length) {
+            content.innerHTML = `
+                <div class="headtohead-empty">
+                    <p>No opponents matching "${escapeHtml(headToHeadFilter.trim())}".</p>
+                </div>
+            `;
+            return;
+        }
+
+        const headers = [
+            { key: 'opponent_name', label: 'Opponent' },
+            { key: 'games_played', label: 'Games' },
+            { key: 'wins', label: 'W-L-D' },
+            { key: 'win_percentage', label: 'Win %' },
+            { key: 'average_score', label: 'Avg For' },
+            { key: 'average_against', label: 'Avg Against' }
+        ];
+
+        const headerCells = headers.map(h => {
+            const active = headToHeadSort.key === h.key;
+            const arrow = active ? (headToHeadSort.asc ? '▲' : '▼') : '↕';
+            return `
+                <th>
+                    <button type="button" class="headtohead-sort-btn" data-sort-key="${h.key}">
+                        ${h.label}<span class="sort-indicator">${arrow}</span>
+                    </button>
+                </th>
+            `;
+        }).join('');
+
+        const bodyRows = rows.map(o => {
+            const key = String(o.opponent_id);
+            const expanded = headToHeadExpanded.has(key);
+            const detailsHtml = expanded ? renderHeadToHeadGameTable(o) : '';
+            return `
+                <tr>
+                    <td>
+                        <button type="button" class="expand-btn headtohead-expand-btn"
+                                data-opponent-id="${escapeHtml(key)}"
+                                data-target="h2h-details-${escapeHtml(key)}">
+                            <i class="fas fa-${expanded ? 'minus' : 'plus'}-circle"></i> ${expanded ? 'Hide' : 'Details'}
+                        </button>
+                    </td>
+                    <td>
+                        <a href="?id=${encodeURIComponent(o.opponent_id)}"
+                           style="color: #1f6392; text-decoration: none;">${escapeHtml(o.opponent_name || '—')}</a>
+                    </td>
+                    <td>${h2hValue(o.games_played)}</td>
+                    <td>${h2hValue(o.wins)}-${h2hValue(o.losses)}-${h2hValue(o.draws)}</td>
+                    <td>${formatH2hPercent(o.win_percentage)}</td>
+                    <td>${formatH2hDecimal(o.average_score)}</td>
+                    <td>${formatH2hDecimal(o.average_against)}</td>
+                </tr>
+                <tr class="collapse-row" id="h2h-details-${escapeHtml(key)}"
+                    style="${expanded ? 'display: table-row;' : 'display: none;'}">
+                    <td colspan="7"><div class="headtohead-details-content">${detailsHtml}</div></td>
+                </tr>
+            `;
+        }).join('');
+
+        content.innerHTML = `
+            <div style="overflow-x: auto; background: white; border-radius: 24px; padding: 0;">
+                <table class="headtohead-table" style="width: 100%;">
+                    <thead>
+                        <tr><th></th>${headerCells}</tr>
+                    </thead>
+                    <tbody>${bodyRows}</tbody>
+                </table>
+            </div>
+        `;
+    }
+
+    async function loadHeadToHead(playerId) {
+        if (headToHeadLoaded || headToHeadLoading) return;
+        headToHeadLoading = true;
+
+        const content = document.getElementById('headToHeadContent');
+        const countEl = document.getElementById('headToHeadCount');
+        if (countEl) countEl.textContent = '';
+        if (content) {
+            content.innerHTML = `
+                <div class="headtohead-empty">
+                    <i class="fas fa-spinner fa-pulse fa-2x"></i>
+                    <p>Loading head-to-head data...</p>
+                </div>
+            `;
+        }
+
+        try {
+            const response = await fetch(`${API_BASE}/v2/player/${encodeURIComponent(playerId)}/head-to-head`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+            const data = await response.json();
+            headToHeadOpponents = Array.isArray(data.opponents) ? data.opponents : [];
+            headToHeadById = new Map(headToHeadOpponents.map(o => [String(o.opponent_id), o]));
+            headToHeadLoaded = true;
+            headToHeadLoading = false;
+            renderHeadToHead();
+        } catch (error) {
+            console.error('Error loading head-to-head:', error);
+            headToHeadLoading = false;
+            if (content) {
+                content.innerHTML = `
+                    <div class="error-box" style="margin: 10px;">
+                        <i class="fas fa-exclamation-triangle"></i> Failed to load head-to-head data: ${escapeHtml(error.message)}
+                        <button type="button" class="expand-btn headtohead-retry-btn" style="margin-left: 8px;">Retry</button>
+                    </div>
+                `;
+            }
+        }
+    }
+
+    function attachHeadToHeadEvents(playerId) {
+        const pane = document.getElementById('headtoheadTab');
+        if (!pane) return;
+
+        const filterInput = document.getElementById('headToHeadFilter');
+        if (filterInput) {
+            filterInput.addEventListener('input', (e) => {
+                headToHeadFilter = e.target.value;
+                if (headToHeadLoaded) renderHeadToHead();
+            });
+        }
+
+        pane.addEventListener('click', (e) => {
+            const retryBtn = e.target.closest('.headtohead-retry-btn');
+            if (retryBtn) {
+                loadHeadToHead(playerId);
+                return;
+            }
+
+            const sortBtn = e.target.closest('.headtohead-sort-btn');
+            if (sortBtn) {
+                const key = sortBtn.getAttribute('data-sort-key');
+                if (headToHeadSort.key === key) {
+                    headToHeadSort.asc = !headToHeadSort.asc;
+                } else {
+                    headToHeadSort.key = key;
+                    headToHeadSort.asc = key === 'opponent_name';
+                }
+                renderHeadToHead();
+                return;
+            }
+
+            const expandBtn = e.target.closest('.headtohead-expand-btn');
+            if (!expandBtn) return;
+
+            const key = expandBtn.getAttribute('data-opponent-id');
+            const target = document.getElementById(expandBtn.getAttribute('data-target'));
+            const opponent = headToHeadById.get(key);
+            if (!target || !opponent) return;
+
+            const isOpen = target.style.display !== 'none';
+            if (isOpen) {
+                target.style.display = 'none';
+                headToHeadExpanded.delete(key);
+                expandBtn.innerHTML = '<i class="fas fa-plus-circle"></i> Details';
+            } else {
+                const details = target.querySelector('.headtohead-details-content');
+                if (details && target.getAttribute('data-loaded') !== 'true') {
+                    details.innerHTML = renderHeadToHeadGameTable(opponent);
+                    target.setAttribute('data-loaded', 'true');
+                }
+                target.style.display = 'table-row';
+                headToHeadExpanded.add(key);
+                expandBtn.innerHTML = '<i class="fas fa-minus-circle"></i> Hide';
+            }
+        });
     }
 
     // Attach lazy-load event listeners
@@ -1025,7 +1385,7 @@
     }
 
     // Tab switching
-    function attachTabEvents() {
+    function attachTabEvents(playerId) {
         const btns = document.querySelectorAll('.tab-btn');
 
         btns.forEach(btn => {
@@ -1051,6 +1411,10 @@
                         renderRatingTimelineChart();
                         if (ratingChartInstance) ratingChartInstance.resize();
                     });
+                }
+
+                if (targetTab === 'headtohead') {
+                    loadHeadToHead(playerId);
                 }
             };
 
@@ -1107,7 +1471,7 @@
                         ${buildRatingTimelineTab(data.tournaments)}
                     </div>
                     <div id="headtoheadTab" class="tab-pane">
-                        ${buildHeadToHeadPlaceholder()}
+                        ${buildHeadToHeadTab()}
                     </div>
                 </div>
                 
@@ -1122,7 +1486,8 @@
             document.getElementById('mainContent').style.display = 'block';
             
             attachLazyLoadEvents();
-            attachTabEvents();
+            attachTabEvents(playerId);
+            attachHeadToHeadEvents(playerId);
             
         } catch (err) {
             console.error(err);
